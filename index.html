@@ -2451,7 +2451,17 @@ document.addEventListener('visibilitychange', () => {
 </script>
 
 <script>
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function(){});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  var hadSW = !!navigator.serviceWorker.controller, reloaded = false;
+  navigator.serviceWorker.register('sw.js').catch(function(){});
+  // Neue Fassung übernommen -> einmal neu laden (nur wenn gerade kein Fenster offen ist, sonst beim nächsten Zurückkehren)
+  var reloadIfIdle = function(){ if (reloaded) return; if (typeof sheetOpen !== 'undefined' && sheetOpen) { window.__updatePending = true; return; } reloaded = true; location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', function(){ if (hadSW) reloadIfIdle(); hadSW = true; });
+  // Beim Zurückkehren in die App nach Updates sehen
+  document.addEventListener('visibilitychange', function(){ if (document.hidden) return; if (window.__updatePending) { reloadIfIdle(); return; }
+    navigator.serviceWorker.getRegistration().then(function(r){ if (r) r.update(); }).catch(function(){}); });
+  window.checkForUpdate = function(){ navigator.serviceWorker.getRegistration().then(function(r){ if (r) r.update(); }).catch(function(){}); };
+}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});
 </script>
 </body></html>

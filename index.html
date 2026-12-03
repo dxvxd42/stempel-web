@@ -284,7 +284,16 @@ textarea.inp { resize: vertical; min-height: 84px; }
 .backdrop.show { opacity: 1; }
 .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 11; max-height: 92vh; overflow: auto; background: var(--surface); border-radius: 28px 28px 0 0; padding: 10px 18px calc(22px + env(safe-area-inset-bottom)); transform: translateY(100%); transition: transform .25s cubic-bezier(.2,.8,.2,1); max-width: 560px; margin: 0 auto; }
 .sheet.show { transform: none; }
+.sheet { max-height: 92dvh; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .sheet .grab { width: 40px; height: 5px; border-radius: 9px; background: var(--line); margin: 0 auto 14px; }
+/* Griffzone oben: runterwischen schließt; ✕ bleibt beim Scrollen sichtbar */
+.sheet-top { position: sticky; top: -10px; z-index: 3; margin: -10px -18px 0; padding: 10px 18px 0; height: 0; touch-action: none; }
+.sheet-top .zone { position: absolute; left: 0; right: 0; top: 0; height: 44px; }
+.sheet-x { position: absolute; right: 10px; top: 8px; width: 40px; height: 40px; border-radius: 50%; background: var(--sunk); color: var(--muted); display: grid; place-items: center; box-shadow: 0 1px 4px rgba(120,70,20,.12); }
+.sheet-x svg { width: 18px; height: 18px; }
+.sheet h3 { padding-right: 44px; }
+.sheet.drag { transition: none; }
+body.sheet-open { overflow: hidden; }
 .sheet h3 { font: 700 22px/1.2 var(--display); margin: 0 0 16px; letter-spacing: -.01em; }
 .field { display: grid; gap: 6px; margin-bottom: 14px; }
 .field > label, .field > .lbl { font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -1057,7 +1066,7 @@ async function http(url, opt) {
   if (!r.ok) { const m = (j.error && (j.error.message || j.error.status)) || 'Fehler ' + r.status; throw Object.assign(new Error(m), { status: r.status, code: j.error && j.error.status, url }); }
   return j;
 }
-const idp = (path, body) => http(`${ID_URL}identitytoolkit.googleapis.com/v1/accounts:${path}?key=${FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const idp = (path, body) => http(`${ID_URL}identitytoolkit.googleapis.com/v1/accounts:${path}?key=${FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Firebase-Locale': 'de' }, body: JSON.stringify(body) });
 async function token() {
   if (T.tok && Date.now() < T.exp - 60000) return T.tok;
   let j;
@@ -1189,6 +1198,7 @@ function teamLoginSheet(mode = 'login', msg = '') {
       <div class="field"><label for="tl-p">Passwort</label><input class="inp" id="tl-p" name="p" type="password" minlength="6" autocomplete="${reg ? 'new-password' : 'current-password'}" required>${reg ? '<span class="hint">Mindestens 6 Zeichen.</span>' : ''}</div>`}
       ${reg || join ? '<div class="field"><label for="tl-c">Team-Code</label><input class="inp" id="tl-c" name="c" autocomplete="off" autocapitalize="characters" required placeholder="z. B. ABCD-1234"></div>' : ''}
       <p class="muted" id="tl-err" style="color:var(--danger);font-size:14px;margin:0 0 6px" hidden></p>
+      <p id="tl-sent" style="background:var(--ok-soft);border-radius:14px;padding:12px 14px;font-size:14px;margin:0 0 6px" hidden></p>
       <div class="actions"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary" id="tl-ok">${reg ? 'Registrieren' : join ? 'Beitreten' : 'Anmelden'}</button></div>
     </form>
     ${join ? '' : `<p style="text-align:center;margin:16px 0 0;font-size:15px">${reg ? 'Schon ein Konto? <button class="linkbtn" id="tl-sw">Anmelden</button>'
@@ -1199,8 +1209,15 @@ function teamLoginSheet(mode = 'login', msg = '') {
       const err = m => { const p = $('#tl-err', el); p.textContent = m; p.hidden = !m; };
       if (msg) err(msg);
       const pw = $('#tl-pw', el); if (pw) pw.onclick = async () => {
-        const m = $('#tl-m', el).value.trim(); if (!m) { err('Bitte zuerst die E-Mail eintragen.'); return; }
-        try { await idp('sendOobCode', { requestType: 'PASSWORD_RESET', email: m }); err(''); toast('Mail zum Zurücksetzen ist unterwegs.'); } catch (e) { err(teamErr(e)); }
+        const m = $('#tl-m', el).value.trim(); if (!m) { err('Bitte oben zuerst deine E-Mail eintragen, dann nochmal „Passwort vergessen?“ tippen.'); $('#tl-m', el).focus(); return; }
+        pw.disabled = true; pw.textContent = 'Wird verschickt …';
+        try {
+          await idp('sendOobCode', { requestType: 'PASSWORD_RESET', email: m }); err('');
+          const box = $('#tl-sent', el); box.hidden = false;
+          box.innerHTML = `<b>Mail ist unterwegs</b> an ${esc(m)} – falls es dafür ein Konto gibt.<br>Absender: <b>noreply@urlaubsplan-kaps.firebaseapp.com</b>. Kommt nichts, bitte im <b>Spam-Ordner</b> nachsehen und die Schreibweise der Adresse prüfen. Über den Link legst du ein neues Passwort fest, danach hier normal anmelden.`;
+          pw.textContent = 'Nochmal schicken';
+        } catch (e) { err(teamErr(e)); pw.textContent = 'Passwort vergessen?'; }
+        pw.disabled = false;
       };
       $('#tl', el).onsubmit = async ev => {
         ev.preventDefault();
@@ -1518,22 +1535,51 @@ function confetti(cv, vac, add) {
 
 /* ---------- Blätter (Dialoge) ---------- */
 const sheet = $('#sheet'), backdrop = $('#backdrop');
-let sheetOpen = false;
+let sheetOpen = false, sheetDismiss = null;
 function openSheet(html, onMount) {
-  sheet.innerHTML = '<div class="grab"></div>' + html;
+  sheet.innerHTML = '<div class="sheet-top"><div class="zone"></div><button type="button" class="sheet-x" aria-label="Schließen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div class="grab"></div>' + html;
   sheet.hidden = backdrop.hidden = false;
+  sheet.style.transform = '';
   requestAnimationFrame(() => { sheet.classList.add('show'); backdrop.classList.add('show'); });
-  sheetOpen = true;
+  sheetOpen = true; sheetDismiss = null;
+  document.body.classList.add('sheet-open');
+  $('.sheet-x', sheet).onclick = dismissSheet;
   sheet.scrollTop = 0;
   onMount && onMount(sheet);
 }
 function closeSheet() {
   if (!sheetOpen) return;
-  sheetOpen = false;
+  sheetOpen = false; sheetDismiss = null;
+  document.body.classList.remove('sheet-open');
+  sheet.style.transform = '';
   sheet.classList.remove('show'); backdrop.classList.remove('show');
   setTimeout(() => { if (!sheetOpen) { sheet.hidden = backdrop.hidden = true; sheet.innerHTML = ''; } }, 250);
 }
-backdrop.addEventListener('click', closeSheet);
+// Schließen per ✕, Hintergrund, Runterwischen, Zurück: Blätter mit Zwischenstand (Einstellungen) speichern dabei
+function dismissSheet() { if (!sheetOpen) return; const f = sheetDismiss; if (f) f(); else closeSheet(); }
+backdrop.addEventListener('click', dismissSheet);
+(() => {
+  let y0 = null, dy = 0;
+  sheet.addEventListener('touchstart', ev => {
+    const t = ev.touches[0], top = sheet.getBoundingClientRect().top;
+    // an der Lippe (obere 56 px) oder ganz oben im Blatt nach unten ziehen
+    y0 = (t.clientY - top < 56 || sheet.scrollTop <= 0) && !ev.target.closest('input,textarea,select,.sheet-x') ? t.clientY : null;
+    dy = 0;
+  }, { passive: true });
+  sheet.addEventListener('touchmove', ev => {
+    if (y0 == null) return;
+    dy = ev.touches[0].clientY - y0;
+    if (dy <= 0 || sheet.scrollTop > 0) { if (dy < 0) y0 = null; sheet.style.transform = ''; sheet.classList.remove('drag'); return; }
+    sheet.classList.add('drag');
+    sheet.style.transform = `translateY(${dy}px)`;
+    if (ev.cancelable) ev.preventDefault();
+  }, { passive: false });
+  sheet.addEventListener('touchend', () => {
+    if (y0 == null) return;
+    y0 = null; sheet.classList.remove('drag');
+    if (dy > 90) dismissSheet(); else sheet.style.transform = '';
+  });
+})();
 
 function addJob(name) {
   name = name.trim(); if (!name) return null;
@@ -1750,6 +1796,7 @@ function openSettings() {
       $('#s-backup', el).onclick = () => shareText(JSON.stringify(S), 'Stempel-Sicherung ' + todayKey());
       $('#s-restore', el).onclick = restore;
       $('#s-ok', el).onclick = () => { saveSettings(el); closeSheet(); commit(); };
+      sheetDismiss = () => { saveSettings(el); closeSheet(); commit(); };
     });
 }
 function saveSettings(el) {
@@ -1881,11 +1928,11 @@ document.addEventListener('click', ev => {
 // Android-Zurück: erst Blatt schließen, dann zu „Heute“, sonst App verlassen.
 window.handleBack = () => {
   if (partyOn && window.closeParty) { window.closeParty(); return true; }
-  if (sheetOpen) { closeSheet(); return true; }
+  if (sheetOpen) { dismissSheet(); return true; }
   if (tab !== 'heute') { tab = 'heute'; render(); return true; }
   return false;
 };
-document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeSheet(); });
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape') dismissSheet(); });
 
 // Aufruf aus einer Benachrichtigung der App (z. B. „Ändern“).
 window.runAction = a => {

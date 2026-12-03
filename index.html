@@ -182,7 +182,7 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 
 /* Woche */
 .nav { display: flex; align-items: center; gap: 6px; margin-bottom: 14px; }
-.nav .grow { text-align: center; }
+.nav .grow { flex: 1; min-width: 0; text-align: center; }
 .nav b { font: 700 20px/1.2 var(--display); display: block; }
 .nav span { color: var(--muted); font-size: 14px; }
 .day { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 13px 0; border-top: 1px solid var(--line); }
@@ -557,9 +557,11 @@ function normalize(o) {
     settings: cleanSettings(o.settings)
   };
 }
+let lastRaw = null;   // zuletzt gelesener/geschriebener Stand – zum Erkennen echter Änderungen von außen
+const storedRaw = () => { try { return App ? App.load() : localStorage.getItem(KEY); } catch (e) { return null; } };
 function load() {
-  let raw = null;
-  try { raw = App ? App.load() : localStorage.getItem(KEY); } catch (e) { }
+  const raw = storedRaw();
+  lastRaw = raw;
   let o = null;
   try { o = raw ? JSON.parse(raw) : null; } catch (e) { }
   S = normalize(o);
@@ -567,11 +569,15 @@ function load() {
 }
 function persist() {
   const json = JSON.stringify(S);
+  lastRaw = json;
   try { App ? App.save(json) : localStorage.setItem(KEY, json); } catch (e) { }
 }
 function commit() { persist(); render(); }
 // Die App ruft das auf, wenn Benachrichtigung oder Widget etwas geändert haben.
-window.reloadFromNative = () => { closeSheet(); load(); render(); };
+// Wird auch bei jeder Rückkehr in die App aufgerufen: nur neu laden (und offenes Fenster schließen),
+// wenn sich die gespeicherten Daten wirklich geändert haben – sonst gingen halb ausgefüllte Formulare verloren.
+function reloadIfChanged() { if (storedRaw() === lastRaw) return false; closeSheet(); load(); render(); return true; }
+window.reloadFromNative = () => { if (!reloadIfChanged() && !sheetOpen && !typing()) render(); };
 
 const job = id => S.jobs.find(j => j.id === id);
 const jobName = id => job(id)?.name || '';
@@ -959,10 +965,11 @@ const FEST_BU = [
 ];
 // Personenfarben wie im Urlaubsplan: kein Blau (Betriebsferien), kein Gelb (Schulferien), kein Rot (Feiertage)
 const PCOL = ['#17a073', '#8b5cf6', '#db2777', '#c2620a', '#4d7c0f', '#475569', '#0f766e', '#a21caf'];
-const V = { pers: {}, entsch: {}, set: null, admin: false, loaded: false, at: 0, snap: null, news: [], fresh: [], ym: todayKey().slice(0, 7), sel: null, year: +todayKey().slice(0, 4), pick: null };
+const V = { pers: {}, entsch: {}, set: null, admin: false, adminAt: 0, gen: 0, loaded: false, at: 0, snap: null, news: [], fresh: [], ym: todayKey().slice(0, 7), sel: null, year: +todayKey().slice(0, 4), pick: null };
 const defaultSet = () => ({ anspruchStandard: 30, anspruch: {}, betriebsurlaub: FEST_BU.slice(), freigabe: false });
 V.set = defaultSet();
 const fmtNum = n => String(n).replace('.', ',');
+const typing = () => { const a = document.activeElement; return !!a && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
 const uWork = k => { const w = keyDate(k).getDay(); return w > 0 && w < 6 && !holiday(k) && !sonderName(k); };
 const bus = () => V.set.betriebsurlaub;
 const buAt = k => bus().find(b => k >= b.von && k <= b.bis) || null;
@@ -1049,7 +1056,7 @@ function cleanSet(d) {
   return { anspruchStandard: typeof d.anspruchStandard === 'number' ? d.anspruchStandard : 30, anspruch: ans,
     betriebsurlaub: [...FEST_BU, ...extra.filter(b => !FEST_BU.some(f => f.id === b.id))], freigabe: d.freigabe === true };
 }
-function vacReset() { V.pers = {}; V.entsch = {}; V.set = defaultSet(); V.admin = false; V.loaded = false; V.at = 0; V.snap = null; V.news = []; V.fresh = []; V.pick = null; farbeVergeben = false; }
+function vacReset() { V.pers = {}; V.entsch = {}; V.set = defaultSet(); V.admin = false; V.adminAt = 0; V.gen++; V.loaded = false; V.at = 0; V.snap = null; V.news = []; V.fresh = []; V.pick = null; farbeVergeben = false; }
 function vacFromCache(c) {
   if (!c || typeof c !== 'object') return;
   V.pers = {}; if (c.pers && typeof c.pers === 'object') for (const u in c.pers) if (sid(u)) V.pers[u] = cleanPerson(c.pers[u]);
@@ -1064,15 +1071,17 @@ const vacCache = () => ({ pers: V.pers, entsch: V.entsch, set: V.set, snap: V.sn
 
 /* Laden + Änderungen der Kollegen erkennen */
 async function fetchVac() {
+  const gen = V.gen, chkAdmin = Date.now() - V.adminAt > 6e5;
   const [pp, ee, st, adm] = await Promise.all([
     query({ from: [{ collectionId: 'personen' }] }),
     query({ from: [{ collectionId: 'entscheidungen' }] }),
     fs('/einstellungen/team').then(fromDoc).catch(e => { if (e.status === 404) return {}; throw e; }),
-    exists('/admins/' + T.acc.uid)
+    chkAdmin ? exists('/admins/' + T.acc.uid) : Promise.resolve(V.admin)
   ]);
+  if (chkAdmin) V.adminAt = Date.now();
   const pers = {}; for (const p of pp) if (sid(p.id)) pers[p.id] = cleanPerson(p);
   const entsch = {}; for (const e of ee) { const c = cleanEntsch(e); if (c && AID.test(e.id)) entsch[e.id] = c; }
-  return { pers, entsch, set: cleanSet(st), admin: adm };
+  return { pers, entsch, set: cleanSet(st), admin: adm, gen };
 }
 function vacSnapOf() {
   const s = { p: {}, e: {} };
@@ -1133,6 +1142,7 @@ function mirrorVacation() {
 }
 // Daten übernehmen; liefert true, wenn sich etwas geändert hat
 function applyVac(d, announceNews) {
+  if (d.gen !== V.gen) return false;   // vor dem letzten eigenen Speichern gestartet → veraltet
   const before = JSON.stringify([V.pers, V.entsch, V.set, V.admin]);
   V.pers = d.pers; V.entsch = d.entsch; V.set = d.set; V.admin = d.admin; V.loaded = true; V.at = Date.now();
   for (const uid in d.pers) if (d.pers[uid].name) T.people[uid] = d.pers[uid].name;
@@ -1168,6 +1178,7 @@ function ensureFarbe() {
 
 /* Schreiben: eigenes personen-Dokument frisch lesen, ändern, nur speichern, wenn es inzwischen niemand geändert hat */
 async function saveMine(mut) {
+  V.gen++;
   const path = '/personen/' + T.acc.uid;
   for (let i = 0; i < 3; i++) {
     let raw = null, ut = null;
@@ -1176,11 +1187,13 @@ async function saveMine(mut) {
     if (!Array.isArray(next.antraege)) next.antraege = [];
     try {
       await fs(':commit', 'POST', { writes: [{ update: { name: docName('personen', T.acc.uid), fields: encF(next) }, currentDocument: ut ? { updateTime: ut } : { exists: false } }] });
+      V.gen++;   // Abfragen, die während des Speicherns liefen, sind veraltet
       return;
     } catch (e) { if (i < 2 && (e.status === 400 || e.status === 409 || e.code === 'FAILED_PRECONDITION' || e.code === 'ALREADY_EXISTS')) continue; throw e; }
   }
 }
 async function vacWrite(fn, ok) {
+  V.gen++;
   try { await fn(); if (ok) toast(ok); }
   catch (e) { toast(e.status === 403 ? 'Dafür fehlt dir die Berechtigung.' : teamErr(e)); }
   try { applyVac(await fetchVac(), false); teamSave(); } catch (e) { }
@@ -1549,16 +1562,25 @@ const fromDoc = d => ({ ...decF(d.fields), id: d.name.split('/').pop() });
 const rows = r => (Array.isArray(r) ? r : []).filter(x => x.document).map(x => fromDoc(x.document));
 
 /* Netz */
-async function http(url, opt) {
-  let r;
-  try { r = await fetch(url, opt); } catch (e) { throw Object.assign(new Error('Keine Internetverbindung'), { offline: true }); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const m = (j.error && (j.error.message || j.error.status)) || 'Fehler ' + r.status; throw Object.assign(new Error(m), { status: r.status, code: j.error && j.error.status, url }); }
-  return j;
+async function http(url, opt = {}) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    let r;
+    try { r = await fetch(url, { ...opt, signal: ctl.signal }); }
+    catch (e) { throw Object.assign(new Error(e.name === 'AbortError' ? 'Zeitüberschreitung – Netz zu langsam' : 'Keine Internetverbindung'), { offline: true }); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const m = (j.error && (j.error.message || j.error.status)) || 'Fehler ' + r.status; throw Object.assign(new Error(m), { status: r.status, code: j.error && j.error.status, url }); }
+    return j;
+  } finally { clearTimeout(timer); }
 }
 const idp = (path, body) => http(`${ID_URL}identitytoolkit.googleapis.com/v1/accounts:${path}?key=${FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Firebase-Locale': 'de' }, body: JSON.stringify(body) });
-async function token() {
-  if (T.tok && Date.now() < T.exp - 60000) return T.tok;
+let tokP = null;
+function token() {
+  if (T.tok && Date.now() < T.exp - 60000) return Promise.resolve(T.tok);
+  if (!tokP) tokP = refreshToken().finally(() => { tokP = null; });
+  return tokP;
+}
+async function refreshToken() {
   let j;
   try {
     j = await http(`${ID_URL}securetoken.googleapis.com/v1/token?key=${FB_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(T.acc.refresh) });
@@ -1590,6 +1612,7 @@ async function teamSync(full) {
   const errBefore = T.err;
   try {
     if (full || !T.loaded) {
+      V.adminAt = 0;   // vollständiger Abgleich (Start, Anmeldung, „Jetzt abgleichen“): Chef-Status sofort prüfen
       const [ch, tm, vd] = await Promise.all([fetchChanges(''), fetchTermine(), fetchVac()]);
       ch.reverse();
       T.changes = ch; T.termine = tm; T.people = {};
@@ -1604,13 +1627,10 @@ async function teamSync(full) {
         T.termine = await fetchTermine(); changed = true;
         fresh = ch.filter(c => c.uid !== T.acc.uid);
       }
-      if (Date.now() - V.at > 6e4 || !V.loaded) { if (applyVac(await fetchVac(), true)) changed = true; T.peopleAt = Date.now(); }
-      if (Date.now() - (T.peopleAt || 0) > 6e5 || ch.some(c => !T.people[c.uid])) {
-        T.people = await fetchPeople(); T.peopleAt = Date.now();
-        if (T.people[T.acc.uid]) T.acc.name = T.people[T.acc.uid];
-      }
+      if (ch.some(c => !T.people[c.uid])) V.at = 0;   // unbekannter Name → Personen gleich neu laden
+      if (Date.now() - V.at > 6e4 || !V.loaded) { if (applyVac(await fetchVac(), true)) changed = true; }
     }
-    T.err = ''; T.needJoin = false; T.syncedAt = Date.now(); teamSave();
+    T.err = ''; T.needJoin = false; T.syncedAt = Date.now(); if (changed) teamSave();
   } catch (e) {
     if (e.authLost) { T.busy = false; teamLogout('Bitte neu anmelden – die Anmeldung ist abgelaufen.'); return; }
     T.needJoin = e.status === 403;
@@ -1618,7 +1638,7 @@ async function teamSync(full) {
   } finally { T.busy = false; }
   if (fresh.length) announce(fresh);
   if (T.again) { const f = T.again === 'full'; T.again = null; setTimeout(() => teamSync(f), 0); }
-  if ((changed || T.err !== errBefore) && !sheetOpen && (tab === 'termine' || tab === 'heute' || tab === 'urlaub')) render(); else updateBadge();
+  if ((changed || T.err !== errBefore) && !sheetOpen && !typing() && (tab === 'termine' || tab === 'heute' || tab === 'urlaub')) render(); else updateBadge();
 }
 setInterval(() => { if (!document.hidden) teamSync(); }, 15000);
 
@@ -2058,13 +2078,15 @@ backdrop.addEventListener('click', dismissSheet);
   sheet.addEventListener('touchstart', ev => {
     const t = ev.touches[0], top = sheet.getBoundingClientRect().top;
     // an der Lippe (obere 56 px) oder ganz oben im Blatt nach unten ziehen
-    y0 = (t.clientY - top < 56 || sheet.scrollTop <= 0) && !ev.target.closest('input,textarea,select,.sheet-x') ? t.clientY : null;
+    // auch über Eingabefeldern: ein Antippen bleibt ein Antippen, erst eine deutliche Bewegung nach unten schließt
+    y0 = (t.clientY - top < 56 || sheet.scrollTop <= 0) && !ev.target.closest('.sheet-x, textarea') ? t.clientY : null;
     dy = 0;
   }, { passive: true });
   sheet.addEventListener('touchmove', ev => {
     if (y0 == null) return;
     dy = ev.touches[0].clientY - y0;
     if (dy <= 0 || sheet.scrollTop > 0) { if (dy < 0) y0 = null; sheet.style.transform = ''; sheet.classList.remove('drag'); return; }
+    if (dy < 8) return;   // kleine Wackler beim Tippen ignorieren
     sheet.classList.add('drag');
     sheet.style.transform = `translateY(${dy}px)`;
     if (ev.cancelable) ev.preventDefault();
@@ -2091,23 +2113,24 @@ function pickJob() {
 }
 function refreshPick() { const l = $('#pj-list'); if (l) l.innerHTML = openJobs().map(j => projectRow(j, todayKey())).join(''); }
 
-function newProject() {
-  openSheet(`<h3>Neues Projekt</h3>
+function newProject(then) {
+  openSheet(`<h3>Neues Projekt</h3>${then ? '<p class="muted" style="margin:-8px 0 14px;font-size:15px">Zum Nachtragen brauchst du zuerst ein Projekt.</p>' : ''}
     <form id="np">
       <div class="field"><label for="npn">Name</label><input class="inp" id="npn" name="n" placeholder="z. B. Küche Meyer" autocomplete="off" enterkeyhint="done" required></div>
       <div class="field"><label for="npb">Geplante Stunden (freiwillig)</label><input class="inp" id="npb" name="b" type="number" inputmode="decimal" min="0" step="0.5" placeholder="z. B. 60"><span class="hint">Dann siehst du, wie viel vom Angebot schon verbraucht ist.</span></div>
-      <div class="switch"><div class="grow">Uhr für das Projekt gleich starten</div><button type="button" class="tgl" role="switch" id="npsw" aria-checked="true" aria-label="Gleich starten"></button></div>
+      ${then ? '' : '<div class="switch"><div class="grow">Uhr für das Projekt gleich starten</div><button type="button" class="tgl" role="switch" id="npsw" aria-checked="true" aria-label="Gleich starten"></button></div>'}
       <div class="actions"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">Anlegen</button></div>
     </form>`,
     el => {
       $('[data-x]', el).onclick = closeSheet;
-      const sw = $('#npsw', el); sw.onclick = () => sw.setAttribute('aria-checked', String(sw.getAttribute('aria-checked') !== 'true'));
+      const sw = $('#npsw', el); if (sw) sw.onclick = () => sw.setAttribute('aria-checked', String(sw.getAttribute('aria-checked') !== 'true'));
       $('#np', el).onsubmit = ev => {
         ev.preventDefault();
         const id = addJob(ev.target.n.value); if (!id) return;
         const b = parseFloat(String(ev.target.b.value).replace(',', '.')); if (b > 0) job(id).budget = b;
         closeSheet();
-        if (sw.getAttribute('aria-checked') === 'true') startTask(id); else commit();
+        if (then) { S.lastJob = id; commit(); toast(`Projekt „${job(id).name}“ angelegt`); setTimeout(() => then(id), 280); return; }
+        if (sw && sw.getAttribute('aria-checked') === 'true') startTask(id); else commit();
         toast(`Projekt „${job(id).name}“ angelegt`);
       };
       setTimeout(() => $('#npn', el).focus(), 300);
@@ -2175,11 +2198,12 @@ function projectText(id) {
 function editEntry(kind, id, newDay) {
   const isNew = !id, s = S.settings, arr = S.tasks;
   const e = isNew
-    ? { id: uid(), start: at(newDay, s.dayStart), end: at(newDay, s.dayEnd), pause: s.dayPause | 0, note: '', ...(kind === 'task' ? { job: S.lastJob } : {}) }
+    ? { id: uid(), start: at(newDay || todayKey(), s.dayStart), end: at(newDay || todayKey(), s.dayEnd), pause: s.dayPause | 0, note: '', job: job(S.lastJob) && !job(S.lastJob).archived ? S.lastJob : (openJobs()[0] || {}).id || null }
     : arr.find(x => x.id === id);
   if (!e) return;
   const jobs = S.jobs.filter(j => !j.archived || j.id === e.job);
-  if (!jobs.length) { newProject(); return; }
+  if (!jobs.length) { newProject(() => editEntry('task', null, newDay)); return; }
+  if (isNew && e.end <= e.start) e.end = e.start + 8 * 36e5;
   kind = 'task';
   openSheet(`<h3>${kind === 'task' ? (isNew ? 'Projektzeit hinzufügen' : 'Projektzeit ändern') : (isNew ? 'Arbeitszeit hinzufügen' : 'Arbeitszeit ändern')}</h3>
     ${kind === 'task' ? `<div class="field"><label for="ej">Projekt</label><select class="inp" id="ej">${jobs.map(j => `<option value="${esc(j.id)}" ${j.id === e.job ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select></div>` : ''}
@@ -2216,7 +2240,7 @@ function editEntry(kind, id, newDay) {
         if (v.end - v.start > 20 * 36e5) { toast('Mehr als 20 Stunden? Bitte Beginn und Ende prüfen.'); return; }
         Object.assign(e, v, { note: $('#en', el).value.trim() });
         if (kind === 'task') e.job = $('#ej', el).value;
-        if (isNew) arr.push(e);
+        if (isNew) { arr.push(e); S.lastJob = e.job; }
         delete S.off[dayKey(e.start)];
         closeSheet(); commit();
       };
@@ -2445,7 +2469,7 @@ render();
 teamSync(true);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  if (!App) { closeSheet(); load(); render(); }
+  if (!App) reloadIfChanged();
   teamSync();
 });
 </script>

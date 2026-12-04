@@ -1,5 +1,5 @@
 /* Stempel Service Worker: hält die App offline bereit. Daten bleiben im Gerät (localStorage). */
-const CACHE = 'stempel-d7980ec196';
+const CACHE = 'stempel-af22513c8d';
 const APP = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(APP)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

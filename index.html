@@ -103,6 +103,9 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 /* Hinweis fehlende Tage */
 .missing { background: var(--warn-soft); border-radius: 22px; padding: 14px 16px; margin-bottom: 14px; }
 .missing b { color: var(--warn); }
+.missing .mhead { display: flex; align-items: flex-start; gap: 8px; }
+.missing .mx { flex: none; width: 36px; height: 36px; margin: -8px -8px 0 0; border: 0; border-radius: 50%; background: none; color: var(--warn); font-size: 17px; cursor: pointer; }
+.missing .mx:active { background: rgba(0,0,0,.06); }
 .missing .mrow { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .missing .mrow span { flex: 1; font-weight: 500; }
 
@@ -552,6 +555,7 @@ function normalize(o) {
     resume: Array.isArray(o.resume) ? o.resume.filter(sid) : [],
     jobs: Array.isArray(o.jobs) ? o.jobs.map(cleanJob).filter(Boolean) : [],
     off: cleanDict(o.off, v => OFF_KINDS.includes(v)),
+    skip: cleanDict(o.skip, v => v === true),   // Tage ohne Projektzeit, die bewusst weggeklickt wurden
     lastJob: sid(o.lastJob),
     celebrated: (c => ({ vacation: typeof c.vacation === 'string' && DAYKEY.test(c.vacation) ? c.vacation : null, weekend: sid(c.weekend) }))(o.celebrated && typeof o.celebrated === 'object' ? o.celebrated : {}),
     settings: cleanSettings(o.settings)
@@ -699,9 +703,16 @@ function missingDays() {
   for (let i = 1; i <= 31; i++) {
     const k = addDays(today, -i);
     if (k < S.since) break;
-    if (!isFreeDay(k) && !hasWork(k)) out.push(k);
+    if (!isFreeDay(k) && !hasWork(k) && !S.skip[k]) out.push(k);
   }
   return out;
+}
+function skipMissing() {
+  const miss = missingDays(), old = addDays(todayKey(), -40);
+  for (const k of Object.keys(S.skip)) if (k < old) delete S.skip[k];   // Altes aufräumen
+  miss.forEach(k => { S.skip[k] = true; });
+  commit();
+  toast(miss.length === 1 ? 'Hinweis ausgeblendet' : `${miss.length} Tage ausgeblendet`, 'Zurück', () => { miss.forEach(k => { delete S.skip[k]; }); commit(); });
 }
 
 /* ---------- Oberfläche ---------- */
@@ -738,7 +749,7 @@ function missingHtml() {
       ${jid ? `<button class="btn small ok" data-fill="${k}" title="${esc(jobName(jid))}">${stdDay()}</button>` : ''}
       <button class="btn small" data-day="${k}">${jid ? 'Anders' : 'Nachtragen'}</button></div>`).join('');
   const more = miss.length > 3 ? `<div class="mrow muted" style="font-size:14px">… und ${miss.length - 3} weitere in der Wochenansicht</div>` : '';
-  return `<div class="missing"><b>${miss.length === 1 ? 'Ein Tag ohne Projektzeit' : miss.length + ' Tage ohne Projektzeit'}</b>${jid ? ` – ein Tipp trägt ${esc(jobName(jid))} ein:` : ':'}${rows}${more}</div>`;
+  return `<div class="missing"><div class="mhead"><div class="grow"><b>${miss.length === 1 ? 'Ein Tag ohne Projektzeit' : miss.length + ' Tage ohne Projektzeit'}</b>${jid ? ` – ein Tipp trägt ${esc(jobName(jid))} ein:` : ':'}</div><button class="mx" data-act="skip-missing" title="Ausblenden, ohne etwas einzutragen" aria-label="Hinweis ausblenden, ohne etwas einzutragen">✕</button></div>${rows}${more}</div>`;
 }
 
 function renderToday() {
@@ -848,7 +859,7 @@ function renderWeek() {
   for (let i = 0; i < 7; i++) {
     const k = addDays(ws, i), d = keyDate(k), m = dayMinutes(k);
     total += m;
-    const miss = S.settings.remindEmpty && k < today && k >= S.since && !isFreeDay(k) && !hasWork(k);
+    const miss = S.settings.remindEmpty && k < today && k >= S.since && !isFreeDay(k) && !hasWork(k) && !S.skip[k];
     let info;
     if (hasWork(k)) {
       const per = new Map();
@@ -2435,6 +2446,7 @@ document.addEventListener('click', ev => {
     case 'stop-all': stopAll(); break;
     case 'resume': resumeAll(); break;
     case 'drop-resume': S.resume = []; commit(); break;
+    case 'skip-missing': skipMissing(); break;
     case 'print': printMonth(monthOf); break;
     case 'team-login': teamLoginSheet('login'); break;
     case 'team-register': teamLoginSheet('register'); break;
